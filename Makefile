@@ -2,6 +2,7 @@ CC      ?= gcc
 # O painel só procura plugins no prefixo dele (normalmente /usr).
 PREFIX  ?= /usr
 CFLAGS  ?= -O2 -Wall -Wextra
+LDFLAGS ?= -Wl,-O1,--as-needed
 VERSION ?= 1.2
 CFLAGS  += -DMENU_VERSION=\"$(VERSION)\"
 APP_PKGS := gtk+-3.0 gio-unix-2.0
@@ -23,16 +24,16 @@ ifneq ($(HAVE_PANEL),yes)
 endif
 
 xfce4-modern-menu: xfce4-modern-menu.c
-	$(CC) $(CFLAGS) $< -o $@ `pkg-config --cflags --libs $(APP_PKGS)`
+	$(CC) $(CFLAGS) $< -o $@ `pkg-config --cflags --libs $(APP_PKGS)` $(LDFLAGS)
 
 libmodernmenu.so: modern-menu-plugin.c
-	$(CC) $(CFLAGS) -shared -fPIC $< -o $@ `pkg-config --cflags --libs $(PLG_PKGS)`
+	$(CC) $(CFLAGS) -shared -fPIC $< -o $@ `pkg-config --cflags --libs $(PLG_PKGS)` $(LDFLAGS)
 
 install: all
-	install -Dm755 xfce4-modern-menu $(DESTDIR)$(PREFIX)/bin/xfce4-modern-menu
+	install -Dm755 -s xfce4-modern-menu $(DESTDIR)$(PREFIX)/bin/xfce4-modern-menu
 	install -Dm644 xfce4-modern-menu.desktop $(DESTDIR)$(PREFIX)/share/applications/xfce4-modern-menu.desktop
 ifeq ($(HAVE_PANEL),yes)
-	install -Dm755 libmodernmenu.so $(DESTDIR)$(PLG_LIBDIR)/libmodernmenu.so
+	install -Dm755 -s libmodernmenu.so $(DESTDIR)$(PLG_LIBDIR)/libmodernmenu.so
 	install -Dm644 modernmenu.desktop $(DESTDIR)$(PLG_DATADIR)/modernmenu.desktop
 endif
 	@echo "Pronto. Clique direito no painel > Painel > Adicionar novos itens > Menu Moderno"

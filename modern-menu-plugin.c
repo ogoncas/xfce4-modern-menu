@@ -20,6 +20,7 @@ typedef struct {
     GtkWidget *image;
     GtkWidget *dialog;
     guint      push_src;
+    guint      reload_src;
     int        pushes;
 } MenuPlugin;
 
@@ -206,6 +207,110 @@ cfg_save_shortcut (const char *accel)
     g_free (path);
 }
 
+static int
+cfg_get_int (const char *key, int def)
+{
+    char *path = cfg_path ();
+    GKeyFile *kf = g_key_file_new ();
+    int v = def;
+    if (g_key_file_load_from_file (kf, path, G_KEY_FILE_NONE, NULL)) {
+        GError *e = NULL;
+        int t = g_key_file_get_integer (kf, "Appearance", key, &e);
+        if (e) g_error_free (e); else v = t;
+    }
+    g_key_file_free (kf);
+    g_free (path);
+    return v;
+}
+
+static void
+cfg_set_int (const char *key, int value)
+{
+    char *path = cfg_path ();
+    char *dir = g_path_get_dirname (path);
+    GKeyFile *kf = g_key_file_new ();
+
+    g_mkdir_with_parents (dir, 0700);
+    g_key_file_load_from_file (kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+    g_key_file_set_integer (kf, "Appearance", key, value);
+    g_key_file_save_to_file (kf, path, NULL);
+
+    g_key_file_free (kf);
+    g_free (dir);
+    g_free (path);
+}
+
+static gboolean
+cfg_get_bool (const char *key, gboolean def)
+{
+    char *path = cfg_path ();
+    GKeyFile *kf = g_key_file_new ();
+    gboolean v = def;
+    if (g_key_file_load_from_file (kf, path, G_KEY_FILE_NONE, NULL)) {
+        GError *e = NULL;
+        gboolean t = g_key_file_get_boolean (kf, "Menu", key, &e);
+        if (e) g_error_free (e); else v = t;
+    }
+    g_key_file_free (kf);
+    g_free (path);
+    return v;
+}
+
+static void
+cfg_set_bool (const char *key, gboolean value)
+{
+    char *path = cfg_path ();
+    char *dir = g_path_get_dirname (path);
+    GKeyFile *kf = g_key_file_new ();
+
+    g_mkdir_with_parents (dir, 0700);
+    g_key_file_load_from_file (kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+    g_key_file_set_boolean (kf, "Menu", key, value);
+    g_key_file_save_to_file (kf, path, NULL);
+
+    g_key_file_free (kf);
+    g_free (dir);
+    g_free (path);
+}
+
+/* pede ao menu residente que releia as opções de aparência */
+static gboolean
+reload_cb (gpointer data)
+{
+    MenuPlugin *mp = data;
+    mp->reload_src = 0;
+
+    GDBusConnection *c = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!c) return G_SOURCE_REMOVE;
+
+    GVariantBuilder av, pd;
+    g_variant_builder_init (&av, G_VARIANT_TYPE ("av"));
+    g_variant_builder_init (&pd, G_VARIANT_TYPE ("a{sv}"));
+    g_dbus_connection_call (c, APP_ID, APP_PATH, "org.gtk.Actions", "Activate",
+                            g_variant_new ("(sava{sv})", "reload", &av, &pd),
+                            NULL, G_DBUS_CALL_FLAGS_NONE, 2000, NULL, call_done, NULL);
+    g_object_unref (c);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_reload (MenuPlugin *mp)
+{
+    if (mp->reload_src) g_source_remove (mp->reload_src);
+    mp->reload_src = g_timeout_add (250, reload_cb, mp);
+}
+
+/* opções de aparência */
+typedef struct { const char *key, *label; int def, lo, hi, step; } Opt;
+static const Opt OPTS[] = {
+    { "width",         "Largura da janela (px)",       720,  400, 1600, 10 },
+    { "height",        "Altura da janela (px)",        560,  300, 1400, 10 },
+    { "sidebar_width", "Largura da barra lateral (px)",200,  120,  360, 10 },
+    { "icon_size",     "Tamanho dos ícones (px)",      36,    16,   64,  2 },
+    { "font_scale",    "Tamanho do texto (%)",         100,   70,  160,  5 },
+};
+#define N_OPTS ((int) G_N_ELEMENTS (OPTS))
+
 /* ------------------------------------------------------------------ */
 /* Atalho de teclado via xfconf (mesmo local do painel de Teclado)     */
 /* ------------------------------------------------------------------ */
@@ -374,6 +479,7 @@ typedef struct {
     MenuPlugin *mp;
     GtkWidget  *key_btn;
     GtkWidget  *status;
+    GtkWidget  *spins[5];
     char       *current;     /* atalho atual (GTK accel string) ou NULL */
 } Props;
 
@@ -443,6 +549,29 @@ on_default_clicked (GtkButton *b, Props *p)
 }
 
 static void
+on_spin_changed (GtkSpinButton *sp, MenuPlugin *mp)
+{
+    const char *key = g_object_get_data (G_OBJECT (sp), "key");
+    cfg_set_int (key, gtk_spin_button_get_value_as_int (sp));
+    schedule_reload (mp);
+}
+
+static void
+on_hover_toggled (GtkToggleButton *t, MenuPlugin *mp)
+{
+    cfg_set_bool ("hover_category", gtk_toggle_button_get_active (t));
+    schedule_reload (mp);
+}
+
+static void
+on_reset_clicked (GtkButton *b, Props *p)
+{
+    (void) b;
+    for (int i = 0; i < N_OPTS; i++)
+        gtk_spin_button_set_value (GTK_SPIN_BUTTON (p->spins[i]), OPTS[i].def);
+}
+
+static void
 props_free (Props *p)
 {
     g_free (p->current);
@@ -473,7 +602,7 @@ on_configure (XfcePanelPlugin *plugin, MenuPlugin *mp)
     mp->dialog = d;
     gtk_window_set_icon_name (GTK_WINDOW (d), MENU_ICON);
     gtk_window_set_position (GTK_WINDOW (d), GTK_WIN_POS_CENTER);
-    gtk_window_set_default_size (GTK_WINDOW (d), 440, -1);
+    gtk_window_set_default_size (GTK_WINDOW (d), 520, -1);
 
     GtkWidget *box = gtk_dialog_get_content_area (GTK_DIALOG (d));
     gtk_container_set_border_width (GTK_CONTAINER (box), 18);
@@ -532,6 +661,49 @@ on_configure (XfcePanelPlugin *plugin, MenuPlugin *mp)
     gtk_style_context_add_class (gtk_widget_get_style_context (info), "dim-label");
     gtk_box_pack_start (GTK_BOX (box), info, FALSE, FALSE, 0);
 
+    /* comportamento */
+    GtkWidget *hover = gtk_check_button_new_with_label ("Trocar de categoria ao passar o mouse");
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (hover), cfg_get_bool ("hover_category", FALSE));
+    g_signal_connect (hover, "toggled", G_CALLBACK (on_hover_toggled), mp);
+    gtk_box_pack_start (GTK_BOX (box), hover, FALSE, FALSE, 0);
+
+    /* aparência */
+    gtk_box_pack_start (GTK_BOX (box), gtk_separator_new (GTK_ORIENTATION_HORIZONTAL),
+                        FALSE, FALSE, 4);
+    GtkWidget *ah = gtk_label_new (NULL);
+    gtk_label_set_markup (GTK_LABEL (ah), "<b>Tamanhos</b>");
+    gtk_widget_set_halign (ah, GTK_ALIGN_START);
+    gtk_box_pack_start (GTK_BOX (box), ah, FALSE, FALSE, 0);
+
+    GtkWidget *grid = gtk_grid_new ();
+    gtk_grid_set_row_spacing (GTK_GRID (grid), 8);
+    gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+    for (int i = 0; i < N_OPTS; i++) {
+        GtkWidget *l = gtk_label_new (OPTS[i].label);
+        gtk_widget_set_halign (l, GTK_ALIGN_START);
+        gtk_widget_set_hexpand (l, TRUE);
+
+        GtkWidget *sp = gtk_spin_button_new_with_range (OPTS[i].lo, OPTS[i].hi, OPTS[i].step);
+        gtk_spin_button_set_value (GTK_SPIN_BUTTON (sp), cfg_get_int (OPTS[i].key, OPTS[i].def));
+        g_object_set_data (G_OBJECT (sp), "key", (gpointer) OPTS[i].key);
+        g_signal_connect (sp, "value-changed", G_CALLBACK (on_spin_changed), mp);
+        p->spins[i] = sp;
+
+        gtk_grid_attach (GTK_GRID (grid), l,  0, i, 1, 1);
+        gtk_grid_attach (GTK_GRID (grid), sp, 1, i, 1, 1);
+    }
+    gtk_box_pack_start (GTK_BOX (box), grid, FALSE, FALSE, 0);
+
+    GtkWidget *rst = gtk_button_new_with_label ("Restaurar tamanhos padrão");
+    gtk_widget_set_halign (rst, GTK_ALIGN_START);
+    g_signal_connect (rst, "clicked", G_CALLBACK (on_reset_clicked), p);
+    gtk_box_pack_start (GTK_BOX (box), rst, FALSE, FALSE, 0);
+
+    GtkWidget *note = gtk_label_new ("As alterações são aplicadas na próxima vez que o menu abrir.");
+    gtk_widget_set_halign (note, GTK_ALIGN_START);
+    gtk_style_context_add_class (gtk_widget_get_style_context (note), "dim-label");
+    gtk_box_pack_start (GTK_BOX (box), note, FALSE, FALSE, 0);
+
     g_signal_connect (p->key_btn, "clicked", G_CALLBACK (on_key_btn_clicked), p);
     g_signal_connect (clr, "clicked", G_CALLBACK (on_clear_clicked), p);
     g_signal_connect (d, "response", G_CALLBACK (on_props_response), mp);
@@ -561,6 +733,7 @@ on_free_data (XfcePanelPlugin *plugin, MenuPlugin *mp)
 {
     (void) plugin;
     if (mp->push_src) g_source_remove (mp->push_src);
+    if (mp->reload_src) g_source_remove (mp->reload_src);
     if (mp->dialog) gtk_widget_destroy (mp->dialog);
     g_free (mp);
 }
