@@ -5,7 +5,7 @@
 #include <stdio.h>
 
 #ifndef MENU_VERSION
-#define MENU_VERSION "1.1"
+#define MENU_VERSION "1.2"
 #endif
 
 #define APP_ID  "org.xfce.ModernMenu"
@@ -31,7 +31,7 @@ static gboolean daemon_start = FALSE;   /* --daemon: pré-carrega sem mostrar */
 /* ------------------------------------------------------------------ */
 
 enum {
-    CAT_ALL, CAT_FAV, CAT_UTIL, CAT_DEV, CAT_EDU, CAT_GAME, CAT_GFX,
+    CAT_FAV, CAT_ALL, CAT_UTIL, CAT_DEV, CAT_EDU, CAT_GAME, CAT_GFX,
     CAT_NET, CAT_MEDIA, CAT_OFFICE, CAT_SETTINGS, CAT_SYSTEM, CAT_OTHER,
     N_CATS
 };
@@ -72,11 +72,18 @@ typedef struct {
     gboolean       was_active;     /* janela já recebeu foco */
     gboolean       rebuild_pending;
     gint64         last_hide;
-    GHashTable    *favs;           /* IDs .desktop favoritos */
+    GPtrArray     *favs;           /* IDs .desktop favoritos, em ordem */
     char          *fav_path;
 } Ctx;
 
 static Ctx C;
+
+/* aba exibida ao abrir: Favoritos, se existir algum; senão Todos */
+static int
+default_cat (void)
+{
+    return (C.favs && C.favs->len > 0) ? CAT_FAV : CAT_ALL;
+}
 
 static void hide_menu (void);
 static void apply_filters (void);
@@ -116,10 +123,20 @@ run_command (const char *cmd)
 /* Favoritos                                                           */
 /* ------------------------------------------------------------------ */
 
+static int
+fav_index (const char *id)
+{
+    if (!id) return -1;
+    for (guint i = 0; i < C.favs->len; i++)
+        if (g_strcmp0 (g_ptr_array_index (C.favs, i), id) == 0)
+            return (int) i;
+    return -1;
+}
+
 static void
 favs_load (void)
 {
-    C.favs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    C.favs = g_ptr_array_new_with_free_func (g_free);
     C.fav_path = g_build_filename (g_get_user_config_dir (),
                                    "xfce4-modern-menu", "favorites.ini", NULL);
 
@@ -128,7 +145,8 @@ favs_load (void)
         gsize n = 0;
         gchar **ids = g_key_file_get_string_list (kf, "Favorites", "ids", &n, NULL);
         for (gsize i = 0; ids && i < n; i++)
-            g_hash_table_add (C.favs, g_strdup (ids[i]));
+            if (fav_index (ids[i]) < 0)
+                g_ptr_array_add (C.favs, g_strdup (ids[i]));
         g_strfreev (ids);
     }
     g_key_file_free (kf);
@@ -137,30 +155,22 @@ favs_load (void)
 static void
 favs_save (void)
 {
-    GList *keys = g_hash_table_get_keys (C.favs);
-    guint n = g_list_length (keys), i = 0;
-    const gchar **arr = g_new0 (const gchar *, n + 1);
-    for (GList *l = keys; l; l = l->next)
-        arr[i++] = l->data;
-
     GKeyFile *kf = g_key_file_new ();
-    g_key_file_set_string_list (kf, "Favorites", "ids", arr, n);
+    g_key_file_set_string_list (kf, "Favorites", "ids",
+                                (const gchar * const *) C.favs->pdata, C.favs->len);
 
     gchar *dir = g_path_get_dirname (C.fav_path);
     g_mkdir_with_parents (dir, 0700);
     g_key_file_save_to_file (kf, C.fav_path, NULL);
 
     g_free (dir);
-    g_free (arr);
-    g_list_free (keys);
     g_key_file_free (kf);
 }
 
 static gboolean
 app_is_fav (GAppInfo *ai)
 {
-    const char *id = g_app_info_get_id (ai);
-    return id && g_hash_table_contains (C.favs, id);
+    return fav_index (g_app_info_get_id (ai)) >= 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -217,7 +227,6 @@ row_refresh_fav (GtkWidget *row)
 
     m = fav ? (m | (1u << CAT_FAV)) : (m & ~(1u << CAT_FAV));
     row_set_mask (row, m);
-    gtk_widget_set_visible (g_object_get_data (G_OBJECT (row), "star"), fav);
 }
 
 static GtkWidget *
@@ -259,12 +268,6 @@ build_row (GDesktopAppInfo *dai)
     }
     gtk_box_pack_start (GTK_BOX (box), vb, TRUE, TRUE, 0);
 
-    /* estrela de favorito */
-    GtkWidget *star = gtk_image_new_from_icon_name ("starred-symbolic", GTK_ICON_SIZE_MENU);
-    gtk_style_context_add_class (gtk_widget_get_style_context (star), "app-star");
-    gtk_widget_set_no_show_all (star, TRUE);
-    gtk_box_pack_end (GTK_BOX (box), star, FALSE, FALSE, 0);
-
     gtk_container_add (GTK_CONTAINER (row), box);
 
     /* dados de busca */
@@ -279,7 +282,6 @@ build_row (GDesktopAppInfo *dai)
     g_object_set_data_full (G_OBJECT (row), "app", g_object_ref (ai), g_object_unref);
     g_object_set_data_full (G_OBJECT (row), "name_f", fold (name), g_free);
     g_object_set_data_full (G_OBJECT (row), "hay", fold (hay->str), g_free);
-    g_object_set_data (G_OBJECT (row), "star", star);
     row_set_mask (row, compute_mask (dai));
     g_string_free (hay, TRUE);
 
@@ -320,6 +322,11 @@ sort_func (GtkListBoxRow *a, GtkListBoxRow *b, gpointer data)
     (void) data;
     const char *na = g_object_get_data (G_OBJECT (a), "name_f");
     const char *nb = g_object_get_data (G_OBJECT (b), "name_f");
+    if (!C.query[0] && C.cur_cat == CAT_FAV) {
+        int ia = fav_index (g_app_info_get_id (row_app (GTK_WIDGET (a))));
+        int ib = fav_index (g_app_info_get_id (row_app (GTK_WIDGET (b))));
+        if (ia != ib) return ia - ib;
+    }
     int sa = match_score (na), sb = match_score (nb);
     if (sa != sb) return sa - sb;
     return g_strcmp0 (na, nb);
@@ -445,6 +452,47 @@ on_ctx_open (GtkMenuItem *it, gpointer row)
     launch_app (row_app (GTK_WIDGET (row)));
 }
 
+static gboolean
+app_installed (const char *id)
+{
+    for (int i = 0;; i++) {
+        GtkListBoxRow *r = gtk_list_box_get_row_at_index (GTK_LIST_BOX (C.list), i);
+        if (!r) return FALSE;
+        if (g_strcmp0 (g_app_info_get_id (row_app (GTK_WIDGET (r))), id) == 0)
+            return TRUE;
+    }
+}
+
+/* índice do favorito vizinho (instalado) na direção dir, ou -1 */
+static int
+fav_neighbor (const char *id, int dir)
+{
+    int i = fav_index (id);
+    if (i < 0) return -1;
+    for (int j = i + dir; j >= 0 && j < (int) C.favs->len; j += dir)
+        if (app_installed (g_ptr_array_index (C.favs, j)))
+            return j;
+    return -1;
+}
+
+static void
+fav_move (GtkWidget *row, int dir)
+{
+    const char *id = g_app_info_get_id (row_app (row));
+    int i = fav_index (id), j = fav_neighbor (id, dir);
+    if (i < 0 || j < 0) return;
+
+    gpointer tmp = C.favs->pdata[i];
+    C.favs->pdata[i] = C.favs->pdata[j];
+    C.favs->pdata[j] = tmp;
+
+    favs_save ();
+    gtk_list_box_invalidate_sort (GTK_LIST_BOX (C.list));
+}
+
+static void on_ctx_up   (GtkMenuItem *it, gpointer row) { (void) it; fav_move (GTK_WIDGET (row), -1); }
+static void on_ctx_down (GtkMenuItem *it, gpointer row) { (void) it; fav_move (GTK_WIDGET (row), +1); }
+
 static void
 on_ctx_fav (GtkMenuItem *it, gpointer row)
 {
@@ -453,10 +501,11 @@ on_ctx_fav (GtkMenuItem *it, gpointer row)
     const char *id = g_app_info_get_id (ai);
     if (!id) return;
 
-    if (g_hash_table_contains (C.favs, id))
-        g_hash_table_remove (C.favs, id);
+    int idx = fav_index (id);
+    if (idx >= 0)
+        g_ptr_array_remove_index (C.favs, idx);
     else
-        g_hash_table_add (C.favs, g_strdup (id));
+        g_ptr_array_add (C.favs, g_strdup (id));
 
     row_refresh_fav (GTK_WIDGET (row));
     favs_save ();
@@ -499,6 +548,20 @@ on_list_button (GtkWidget *w, GdkEventButton *ev, gpointer data)
     g_signal_connect (open, "activate", G_CALLBACK (on_ctx_open), row);
     g_signal_connect (fav,  "activate", G_CALLBACK (on_ctx_fav),  row);
     gtk_menu_shell_append (GTK_MENU_SHELL (menu), open);
+
+    /* na aba Favoritos: subir / descer na lista */
+    if (app_is_fav (ai) && !C.query[0] && C.cur_cat == CAT_FAV) {
+        const char *id = g_app_info_get_id (ai);
+        GtkWidget *up   = gtk_menu_item_new_with_label ("Mover para cima");
+        GtkWidget *down = gtk_menu_item_new_with_label ("Mover para baixo");
+        gtk_widget_set_sensitive (up,   fav_neighbor (id, -1) >= 0);
+        gtk_widget_set_sensitive (down, fav_neighbor (id, +1) >= 0);
+        g_signal_connect (up,   "activate", G_CALLBACK (on_ctx_up),   row);
+        g_signal_connect (down, "activate", G_CALLBACK (on_ctx_down), row);
+        gtk_menu_shell_append (GTK_MENU_SHELL (menu), up);
+        gtk_menu_shell_append (GTK_MENU_SHELL (menu), down);
+        gtk_menu_shell_append (GTK_MENU_SHELL (menu), gtk_separator_menu_item_new ());
+    }
     gtk_menu_shell_append (GTK_MENU_SHELL (menu), fav);
     g_signal_connect (menu, "deactivate", G_CALLBACK (on_ctx_deactivate), NULL);
 
@@ -583,7 +646,10 @@ build_sidebar (void)
     for (int i = 0; i < N_CATS; i++) {
         GtkWidget *row = gtk_list_box_row_new ();
         GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
-        GtkWidget *img = gtk_image_new_from_icon_name (CATS[i].icon, GTK_ICON_SIZE_MENU);
+        GtkWidget *img = CATS[i].icon
+            ? gtk_image_new_from_icon_name (CATS[i].icon, GTK_ICON_SIZE_MENU)
+            : gtk_image_new ();
+        gtk_widget_set_size_request (img, 16, 16);
         GtkWidget *lbl = gtk_label_new (CATS[i].label);
 
         gtk_widget_set_halign (lbl, GTK_ALIGN_START);
@@ -780,11 +846,11 @@ reset_idle (gpointer data)
     (void) data;
     if (gtk_widget_get_visible (C.win))
         return G_SOURCE_REMOVE;
-    if (!C.query[0] && C.cur_cat == CAT_ALL &&
+    if (!C.query[0] && C.cur_cat == default_cat () &&
         gtk_entry_get_text_length (GTK_ENTRY (C.entry)) == 0)
         return G_SOURCE_REMOVE;          /* nada mudou: não refiltra */
 
-    C.cur_cat = CAT_ALL;
+    C.cur_cat = default_cat ();
     gtk_entry_set_text (GTK_ENTRY (C.entry), "");
     apply_query ();
     return G_SOURCE_REMOVE;
@@ -1025,11 +1091,10 @@ build_footer (void)
     gtk_label_set_ellipsize (GTK_LABEL (name), PANGO_ELLIPSIZE_END);
     gtk_box_pack_start (GTK_BOX (uhb), name, FALSE, FALSE, 0);
 
-    gtk_box_pack_end (GTK_BOX (bar), power_button ("system-shutdown-symbolic",    "Desligar",       "xfce4-session-logout --halt",    TRUE),  FALSE, FALSE, 0);
-    gtk_box_pack_end (GTK_BOX (bar), power_button ("system-log-out-symbolic",     "Encerrar sessão","xfce4-session-logout --logout",  FALSE), FALSE, FALSE, 0);
-    gtk_box_pack_end (GTK_BOX (bar), power_button ("media-playback-pause-symbolic","Suspender",     "xfce4-session-logout --suspend", FALSE), FALSE, FALSE, 0);
-    gtk_box_pack_end (GTK_BOX (bar), power_button ("system-lock-screen-symbolic", "Bloquear tela",  "xflock4",                        FALSE), FALSE, FALSE, 0);
-    gtk_box_pack_end (GTK_BOX (bar), power_button ("preferences-system-symbolic", "Configurações",  "xfce4-settings-manager",         FALSE), FALSE, FALSE, 0);
+    /* pack_end: o primeiro inserido fica mais à direita */
+    gtk_box_pack_end (GTK_BOX (bar), power_button ("system-shutdown-symbolic",    "Desligar…",      "xfce4-session-logout", TRUE),  FALSE, FALSE, 0);
+    gtk_box_pack_end (GTK_BOX (bar), power_button ("system-lock-screen-symbolic", "Bloquear tela",  "xflock4",              FALSE), FALSE, FALSE, 0);
+    gtk_box_pack_end (GTK_BOX (bar), power_button ("preferences-system-symbolic", "Configurações",  "xfce4-settings-manager", FALSE), FALSE, FALSE, 0);
     return bar;
 }
 
@@ -1074,7 +1139,6 @@ static const char *CSS =
 ".apps row:focus { background-color: alpha(@theme_fg_color, 0.06); }"
 ".app-name { font-weight: 600; }"
 ".app-desc { font-size: 85%; color: alpha(@theme_fg_color, 0.58); }"
-".app-star { color: #f5b301; }"
 ".placeholder { color: alpha(@theme_fg_color, 0.5); padding: 40px; }"
 ".menu-footer {"
 "  border-top: 1px solid alpha(@theme_fg_color, 0.12);"
@@ -1216,7 +1280,7 @@ build_ui (void)
                       G_CALLBACK (on_apps_changed), NULL);
 
     C.query = g_strdup ("");
-    C.cur_cat = CAT_ALL;
+    C.cur_cat = default_cat ();
     populate ();
 }
 

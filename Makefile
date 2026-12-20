@@ -2,7 +2,7 @@ CC      ?= gcc
 # O painel só procura plugins no prefixo dele (normalmente /usr).
 PREFIX  ?= /usr
 CFLAGS  ?= -O2 -Wall -Wextra
-VERSION ?= 1.1
+VERSION ?= 1.2
 CFLAGS  += -DMENU_VERSION=\"$(VERSION)\"
 APP_PKGS := gtk+-3.0 gio-unix-2.0
 PLG_PKGS := gtk+-3.0 libxfce4panel-2.0
