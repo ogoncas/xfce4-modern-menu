@@ -1,22 +1,12 @@
-/*
- * xfce4-modern-menu
- * Menu de aplicativos moderno para o XFCE, escrito em C + GTK3.
- *
- * - Busca instantânea (sem acentos / sem diferenciar maiúsculas)
- * - Categorias na lateral (somente as que possuem aplicativos)
- * - Favoritos (botão direito no aplicativo)
- * - Atalhos de sessão: configurações, bloquear, suspender, sair, desligar
- * - Instância única residente: chamar o comando de novo alterna abrir/fechar
- * - Segue o tema GTK atual (claro/escuro) e a cor de destaque
- *
- * Compilar:  make
- * Licença:   MIT
- */
-
 #include <gtk/gtk.h>
 #include <gio/gio.h>
 #include <gio/gdesktopappinfo.h>
 #include <string.h>
+#include <stdio.h>
+
+#ifndef MENU_VERSION
+#define MENU_VERSION "1.1"
+#endif
 
 #define APP_ID  "org.xfce.ModernMenu"
 #define SELF_ID "xfce4-modern-menu.desktop"
@@ -670,27 +660,116 @@ on_active_changed (GObject *o, GParamSpec *p, gpointer data)
 /* Janela: mostrar / esconder / posicionar                             */
 /* ------------------------------------------------------------------ */
 
+/* Retângulo do applet no painel (coordenadas da tela), enviado pelo plugin */
+typedef struct { gboolean valid; int x, y, w, h; } Anchor;
+static Anchor anchor;
+static GApplication *the_app;
+
+static char *
+anchor_state_path (void)
+{
+    return g_build_filename (g_get_user_cache_dir (),
+                             "xfce4-modern-menu", "anchor.ini", NULL);
+}
+
+static void
+anchor_set (int x, int y, int w, int h)
+{
+    if (anchor.valid && anchor.x == x && anchor.y == y &&
+        anchor.w == w && anchor.h == h)
+        return;
+    anchor.valid = (w > 0 && h > 0);
+    anchor.x = x; anchor.y = y; anchor.w = w; anchor.h = h;
+    if (!anchor.valid) return;
+
+    /* guarda para o próximo início do processo */
+    char *path = anchor_state_path ();
+    char *dir = g_path_get_dirname (path);
+    g_mkdir_with_parents (dir, 0700);
+    GKeyFile *kf = g_key_file_new ();
+    g_key_file_set_integer (kf, "Anchor", "x", x);
+    g_key_file_set_integer (kf, "Anchor", "y", y);
+    g_key_file_set_integer (kf, "Anchor", "w", w);
+    g_key_file_set_integer (kf, "Anchor", "h", h);
+    g_key_file_save_to_file (kf, path, NULL);
+    g_key_file_free (kf);
+    g_free (dir);
+    g_free (path);
+}
+
+static void
+anchor_load (void)
+{
+    if (anchor.valid) return;
+    char *path = anchor_state_path ();
+    GKeyFile *kf = g_key_file_new ();
+    if (g_key_file_load_from_file (kf, path, G_KEY_FILE_NONE, NULL)) {
+        anchor.x = g_key_file_get_integer (kf, "Anchor", "x", NULL);
+        anchor.y = g_key_file_get_integer (kf, "Anchor", "y", NULL);
+        anchor.w = g_key_file_get_integer (kf, "Anchor", "w", NULL);
+        anchor.h = g_key_file_get_integer (kf, "Anchor", "h", NULL);
+        anchor.valid = (anchor.w > 0 && anchor.h > 0);
+    }
+    g_key_file_free (kf);
+    g_free (path);
+}
+
+static int
+clampi (int v, int lo, int hi)
+{
+    if (v > hi) v = hi;
+    if (v < lo) v = lo;
+    return v;
+}
+
 static void
 position_window (void)
 {
     GdkDisplay *d = gdk_display_get_default ();
-    GdkDevice *ptr = gdk_seat_get_pointer (gdk_display_get_default_seat (d));
-    int px = 0, py = 0;
-    gdk_device_get_position (ptr, NULL, &px, &py);
+    int w = WIN_W, h = WIN_H, x, y, cx, cy;
 
-    GdkMonitor *m = gdk_display_get_monitor_at_point (d, px, py);
-    GdkRectangle wa;
+    if (anchor.valid) {
+        cx = anchor.x + anchor.w / 2;
+        cy = anchor.y + anchor.h / 2;
+    } else {
+        GdkDevice *ptr = gdk_seat_get_pointer (gdk_display_get_default_seat (d));
+        gdk_device_get_position (ptr, NULL, &cx, &cy);
+    }
+
+    GdkMonitor *m = gdk_display_get_monitor_at_point (d, cx, cy);
+    if (!m) m = gdk_display_get_primary_monitor (d);
+    if (!m) m = gdk_display_get_monitor (d, 0);
+
+    GdkRectangle wa, mg;
     gdk_monitor_get_workarea (m, &wa);
+    gdk_monitor_get_geometry (m, &mg);
 
-    int w = WIN_W, h = WIN_H;
+    gboolean left = cx < mg.x + mg.width / 2;
+    gboolean top  = cy < mg.y + mg.height / 2;
 
-    /* encosta na borda da área útil, ou seja, colada no painel */
-    int x = (px < wa.x + wa.width / 2)
-          ? wa.x                         /* lado esquerdo */
-          : wa.x + wa.width - w;         /* lado direito  */
-    int y = (py > wa.y + wa.height / 2)
-          ? wa.y + wa.height - h         /* painel embaixo */
-          : wa.y;                        /* painel em cima */
+    if (anchor.valid) {
+        int ax = anchor.x, ay = anchor.y, aw = anchor.w, ah = anchor.h;
+
+        /* abre no mesmo canto em que o applet está */
+        x = left ? ax : ax + aw - w;
+        y = top  ? ay : ay + ah - h;
+        x = clampi (x, wa.x, wa.x + wa.width  - w);
+        y = clampi (y, wa.y, wa.y + wa.height - h);
+
+        /* painel sem área reservada: não cobrir o próprio applet */
+        if (x < ax + aw && x + w > ax && y < ay + ah && y + h > ay) {
+            int dy = top  ? ay - mg.y : mg.y + mg.height - (ay + ah);
+            int dx = left ? ax - mg.x : mg.x + mg.width  - (ax + aw);
+            if (dy <= dx) y = top  ? ay + ah : ay - h;
+            else          x = left ? ax + aw : ax - w;
+            x = clampi (x, wa.x, wa.x + wa.width  - w);
+            y = clampi (y, wa.y, wa.y + wa.height - h);
+        }
+    } else {
+        /* sem applet: usa o canto da tela mais próximo do ponteiro */
+        x = left ? wa.x : wa.x + wa.width - w;
+        y = top  ? wa.y : wa.y + wa.height - h;
+    }
 
     gtk_window_move (GTK_WINDOW (C.win), x, y);
 }
@@ -1146,23 +1225,19 @@ build_ui (void)
 /* ------------------------------------------------------------------ */
 
 static void
-on_activate (GApplication *app, gpointer data)
+ensure_ui (void)
 {
-    (void) data;
+    if (C.win) return;
+    g_application_hold (the_app);        /* permanece residente */
+    gtk_init (NULL, NULL);               /* GTK só é iniciado no processo residente */
+    anchor_load ();
+    favs_load ();
+    build_ui ();
+}
 
-    if (!C.win) {
-        g_application_hold (app);        /* permanece residente */
-        gtk_init (NULL, NULL);           /* GTK só é iniciado no processo residente */
-        favs_load ();
-        build_ui ();
-        if (daemon_start) {              /* pré-carregado: fica escondido */
-            daemon_start = FALSE;
-            return;
-        }
-        show_menu ();
-        return;
-    }
-
+static void
+toggle_menu (void)
+{
     if (gtk_widget_get_visible (C.win)) {
         hide_menu ();                    /* alterna */
     } else if (g_get_monotonic_time () - C.last_hide < 400 * 1000) {
@@ -1173,30 +1248,91 @@ on_activate (GApplication *app, gpointer data)
     }
 }
 
+static void
+on_activate (GApplication *app, gpointer data)
+{
+    (void) app; (void) data;
+    ensure_ui ();
+    if (daemon_start) {                  /* pré-carregado: fica escondido */
+        daemon_start = FALSE;
+        return;
+    }
+    toggle_menu ();
+}
+
+/* ação "anchor": só atualiza a posição do applet */
+static void
+on_action_anchor (GSimpleAction *a, GVariant *p, gpointer data)
+{
+    (void) a; (void) data;
+    int x, y, w, h;
+    g_variant_get (p, "(iiii)", &x, &y, &w, &h);
+    anchor_set (x, y, w, h);
+}
+
+/* ação "toggle": atualiza a posição e abre/fecha o menu */
+static void
+on_action_toggle (GSimpleAction *a, GVariant *p, gpointer data)
+{
+    (void) a; (void) data;
+    int x, y, w, h;
+    g_variant_get (p, "(iiii)", &x, &y, &w, &h);
+    anchor_set (x, y, w, h);
+    ensure_ui ();
+    toggle_menu ();
+}
+
+static const GActionEntry ACTIONS[] = {
+    { "anchor", on_action_anchor, "(iiii)", NULL, NULL, {0} },
+    { "toggle", on_action_toggle, "(iiii)", NULL, NULL, {0} },
+};
+
 int
 main (int argc, char **argv)
 {
+    gboolean have_anchor = FALSE;
+    int ax = 0, ay = 0, aw = 0, ah = 0;
+
     int j = 1;
     for (int i = 1; i < argc; i++) {
-        if (g_strcmp0 (argv[i], "--daemon") == 0) daemon_start = TRUE;
-        else argv[j++] = argv[i];
+        if (g_strcmp0 (argv[i], "--daemon") == 0) {
+            daemon_start = TRUE;
+        } else if (g_strcmp0 (argv[i], "--version") == 0) {
+            g_print ("xfce4-modern-menu %s\n", MENU_VERSION);
+            return 0;
+        } else if (g_str_has_prefix (argv[i], "--anchor=")) {
+            have_anchor = (sscanf (argv[i] + 9, "%d,%d,%d,%d",
+                                   &ax, &ay, &aw, &ah) == 4);
+        } else {
+            argv[j++] = argv[i];
+        }
     }
     argc = j;
     argv[argc] = NULL;
 
-    GApplication *app = g_application_new (APP_ID, APP_FLAGS);
-    g_signal_connect (app, "activate", G_CALLBACK (on_activate), NULL);
+    the_app = g_application_new (APP_ID, APP_FLAGS);
+    g_signal_connect (the_app, "activate", G_CALLBACK (on_activate), NULL);
+    g_action_map_add_action_entries (G_ACTION_MAP (the_app), ACTIONS,
+                                     G_N_ELEMENTS (ACTIONS), NULL);
 
-    if (daemon_start) {
-        /* se já existe uma instância, não faz nada (não abre o menu) */
-        if (g_application_register (app, NULL, NULL) &&
-            g_application_get_is_remote (app)) {
-            g_object_unref (app);
+    if (daemon_start || have_anchor) {
+        g_application_register (the_app, NULL, NULL);
+        if (g_application_get_is_remote (the_app)) {
+            /* já existe uma instância residente */
+            if (have_anchor && !daemon_start) {
+                g_action_group_activate_action (G_ACTION_GROUP (the_app), "toggle",
+                                                g_variant_new ("(iiii)", ax, ay, aw, ah));
+                GDBusConnection *c = g_application_get_dbus_connection (the_app);
+                if (c) g_dbus_connection_flush_sync (c, NULL, NULL);
+            }
+            g_object_unref (the_app);
             return 0;
         }
+        if (have_anchor)
+            anchor_set (ax, ay, aw, ah);
     }
 
-    int status = g_application_run (app, argc, argv);
-    g_object_unref (app);
+    int status = g_application_run (the_app, argc, argv);
+    g_object_unref (the_app);
     return status;
 }

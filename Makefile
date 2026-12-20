@@ -2,6 +2,8 @@ CC      ?= gcc
 # O painel só procura plugins no prefixo dele (normalmente /usr).
 PREFIX  ?= /usr
 CFLAGS  ?= -O2 -Wall -Wextra
+VERSION ?= 1.1
+CFLAGS  += -DMENU_VERSION=\"$(VERSION)\"
 APP_PKGS := gtk+-3.0 gio-unix-2.0
 PLG_PKGS := gtk+-3.0 libxfce4panel-2.0
 
@@ -21,10 +23,10 @@ ifneq ($(HAVE_PANEL),yes)
 endif
 
 xfce4-modern-menu: xfce4-modern-menu.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ `pkg-config --cflags --libs $(APP_PKGS)`
+	$(CC) $(CFLAGS) $< -o $@ `pkg-config --cflags --libs $(APP_PKGS)`
 
 libmodernmenu.so: modern-menu-plugin.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -shared -fPIC $(LDFLAGS) $< -o $@ `pkg-config --cflags --libs $(PLG_PKGS)`
+	$(CC) $(CFLAGS) -shared -fPIC $< -o $@ `pkg-config --cflags --libs $(PLG_PKGS)`
 
 install: all
 	install -Dm755 xfce4-modern-menu $(DESTDIR)$(PREFIX)/bin/xfce4-modern-menu
