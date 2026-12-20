@@ -1,0 +1,12 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Encoding=UTF-8
+Name=Menu Moderno
+Name[pt_BR]=Menu Moderno
+Comment=Menu de aplicativos moderno
+Comment[pt_BR]=Menu de aplicativos moderno
+Icon=start-here
+X-XFCE-API=2.0
+X-XFCE-Module=modernmenu
+X-XFCE-Internal=false
+X-XFCE-Unique=true

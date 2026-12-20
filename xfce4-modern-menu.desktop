@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Menu Moderno
+Comment=Menu de aplicativos moderno para o XFCE
+Exec=xfce4-modern-menu
+Icon=start-here
+Terminal=false
+NoDisplay=true
+Categories=Utility;
