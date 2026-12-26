@@ -4,7 +4,7 @@
 #include <string.h>
 
 #ifndef MENU_VERSION
-#define MENU_VERSION "1.2"
+#define MENU_VERSION "1.3"
 #endif
 
 #define APP_ID      "org.xfce.ModernMenu"

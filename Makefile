@@ -3,7 +3,7 @@ CC      ?= gcc
 PREFIX  ?= /usr
 CFLAGS  ?= -O2 -Wall -Wextra
 LDFLAGS ?= -Wl,-O1,--as-needed
-VERSION ?= 1.2
+VERSION ?= 1.3
 CFLAGS  += -DMENU_VERSION=\"$(VERSION)\"
 APP_PKGS := gtk+-3.0 gio-unix-2.0
 PLG_PKGS := gtk+-3.0 libxfce4panel-2.0

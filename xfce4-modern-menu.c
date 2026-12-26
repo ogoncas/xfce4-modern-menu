@@ -5,7 +5,7 @@
 #include <stdio.h>
 
 #ifndef MENU_VERSION
-#define MENU_VERSION "1.2"
+#define MENU_VERSION "1.3"
 #endif
 
 #define APP_ID  "org.xfce.ModernMenu"
@@ -1077,12 +1077,15 @@ hide_menu (void)
     g_idle_add (reset_idle, NULL);   /* limpeza fora do caminho crítico */
 }
 
+static void refresh_avatar (void);
+
 static void
 show_menu (void)
 {
     icons_finish_now ();            /* sem ícones em branco na primeira abertura */
     C.was_active = FALSE;
     position_window ();
+    refresh_avatar ();
     gtk_window_present (GTK_WINDOW (C.win));
     gtk_widget_grab_focus (C.entry);
 }
@@ -1164,6 +1167,61 @@ build_avatar (int size)
         gtk_style_context_add_class (gtk_widget_get_style_context (img), "avatar-fallback");
     }
     return img;
+}
+
+/* A instância é residente: a foto precisa ser relida quando muda. */
+static GtkWidget    *avatar_box;
+static GFileMonitor *avatar_mon[3];
+static guint         avatar_timer;
+
+static void
+refresh_avatar (void)
+{
+    if (!avatar_box) return;
+    GList *old = gtk_container_get_children (GTK_CONTAINER (avatar_box));
+    g_list_free_full (old, (GDestroyNotify) gtk_widget_destroy);
+
+    GtkWidget *img = build_avatar (40);
+    gtk_container_add (GTK_CONTAINER (avatar_box), img);
+    gtk_widget_show (img);
+}
+
+static gboolean
+on_avatar_timeout (gpointer data)
+{
+    (void) data;
+    avatar_timer = 0;
+    refresh_avatar ();
+    return G_SOURCE_REMOVE;
+}
+
+/* espera a gravação terminar (vários eventos seguidos) antes de reler */
+static void
+on_avatar_changed (GFileMonitor *m, GFile *f, GFile *other,
+                   GFileMonitorEvent ev, gpointer data)
+{
+    (void) m; (void) f; (void) other; (void) ev; (void) data;
+    if (avatar_timer) g_source_remove (avatar_timer);
+    avatar_timer = g_timeout_add (300, on_avatar_timeout, NULL);
+}
+
+static void
+watch_avatar (void)
+{
+    gchar *paths[3];
+    paths[0] = g_build_filename (g_get_home_dir (), ".face", NULL);
+    paths[1] = g_build_filename (g_get_home_dir (), ".face.icon", NULL);
+    paths[2] = g_build_filename ("/var/lib/AccountsService/icons", g_get_user_name (), NULL);
+
+    for (int i = 0; i < 3; i++) {
+        GFile *file = g_file_new_for_path (paths[i]);
+        avatar_mon[i] = g_file_monitor_file (file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+        if (avatar_mon[i])
+            g_signal_connect (avatar_mon[i], "changed",
+                              G_CALLBACK (on_avatar_changed), NULL);
+        g_object_unref (file);
+        g_free (paths[i]);
+    }
 }
 
 /* comando definido pelo usuário em ~/.config/xfce4-modern-menu/config.ini
@@ -1289,7 +1347,10 @@ build_footer (void)
     g_signal_connect (ubtn, "clicked", G_CALLBACK (on_user_clicked), NULL);
 
     GtkWidget *uhb = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
-    gtk_box_pack_start (GTK_BOX (uhb), build_avatar (40), FALSE, FALSE, 0);
+    avatar_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_box_pack_start (GTK_BOX (uhb), avatar_box, FALSE, FALSE, 0);
+    refresh_avatar ();
+    watch_avatar ();
     gtk_container_add (GTK_CONTAINER (ubtn), uhb);
     gtk_box_pack_start (GTK_BOX (bar), ubtn, FALSE, FALSE, 0);
 
